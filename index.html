@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#10b981">
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <title>Dodawanie i odejmowanie do N — gra</title>
+  <script>
+    // PWA: register service worker
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./service-worker.js').catch(console.error);
+      });
+    }
+  </script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    html, body { height: 100%; }
+    body { -webkit-tap-highlight-color: transparent; }
+    button { touch-action: manipulation; }
+    input[type="range"] { touch-action: pan-y; }
+  </style>
+</head>
+<body class="min-h-screen bg-gradient-to-b from-amber-50 to-emerald-50">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useEffect, useMemo, useRef, useState } = React;
+
+    // Helpers
+    const rng = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
+    const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
+    const STORAGE_KEY = "mathGameProgressV1";
+
+    function hasCarryOrBorrow(a, b, op) {
+      if (op === "+") return (a % 10) + (b % 10) >= 10;
+      return (a % 10) - (b % 10) < 0;
+    }
+
+    function makeTaskForLevel(N, level, preferOp = null) {
+      const L = clamp(level, 1, 10);
+      const smallMax = Math.min(N, 10);
+      let op = preferOp || (Math.random() < 0.5 ? "+" : "-");
+      if (L === 1) op = "+";
+      if (L === 2) op = "-";
+
+      let a = 0, b = 0, attempts = 0;
+      while (attempts++ < 100) {
+        if (L <= 3) {
+          const max = smallMax;
+          if (op === "+") {
+            a = rng(0, max); b = rng(0, max);
+            if (a + b > Math.min(N, 20)) continue;
+            if (hasCarryOrBorrow(a, b, "+")) continue;
+          } else {
+            a = rng(0, max); b = rng(0, a);
+            if (hasCarryOrBorrow(a, b, "-")) continue;
+          }
+        } else if (L <= 6) {
+          const max = Math.max(10, Math.floor(N / 2));
+          if (op === "+") {
+            a = rng(0, max); b = rng(0, max);
+            if (a + b > N) continue;
+            const carry = hasCarryOrBorrow(a, b, "+");
+            if (L === 4 && Math.random() < 0.7 && carry) continue;
+            if (L === 6 && Math.random() < 0.7 && !carry) continue;
+          } else {
+            a = rng(0, max); b = rng(0, Math.min(a, max));
+            const borrow = hasCarryOrBorrow(a, b, "-");
+            if (L === 5 && Math.random() < 0.7 && borrow) continue;
+            if (L === 6 && Math.random() < 0.7 && !borrow) continue;
+          }
+        } else {
+          const nearN = Math.random() < (L >= 9 ? 0.6 : 0.3);
+          if (op === "+") {
+            if (nearN) { a = rng(Math.max(0, N - 15), N); b = rng(0, Math.min(15, N - a)); }
+            else { a = rng(0, N); b = rng(0, N - a); }
+            const carry = hasCarryOrBorrow(a, b, "+");
+            if (L >= 7 && Math.random() < 0.5 && !carry) continue;
+          } else {
+            if (nearN) { a = rng(Math.max(0, N - 15), N); b = rng(0, Math.min(15, a)); }
+            else { a = rng(0, N); b = rng(0, a); }
+            const borrow = hasCarryOrBorrow(a, b, "-");
+            if (L >= 7 && Math.random() < 0.5 && !borrow) continue;
+          }
+        }
+        const answer = op === "+" ? a + b : a - b;
+        if (answer < 0 || answer > N) continue;
+        return { a, b, op, answer, carryCase: hasCarryOrBorrow(a, b, op) };
+      }
+      return { a: 1, b: 1, op: "+", answer: 2, carryCase: false };
+    }
+
+    const BADGES = [
+      { id: "speedster", name: "Błyskawica", desc: "Średni czas odpowiedzi < 4s", icon: "⚡" },
+      { id: "streak10", name: "Seria 10", desc: "10 poprawnych pod rząd", icon: "🔥" },
+      { id: "hundredCoins", name: "Skarbnik", desc: "Zdobądź 100 monet", icon: "💰" },
+      { id: "carryMaster", name: "Mistrz przeniesień", desc: "5 trudnych zadań z rzędu", icon: "🧠" },
+    ];
+
+    function loadProgress() {
+      try { return JSON.parse(localStorage.getItem(STORAGE_KEY)||"null"); } catch { return null; }
+    }
+    function saveProgress(data) {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch {}
+    }
+    function resetProgress() {
+      try { localStorage.removeItem(STORAGE_KEY); } catch {}
+    }
+
+    function Key({ label, onPress, className="" }) {
+      return (
+        <button onClick={onPress} className={"active:scale-95 transition rounded-2xl p-4 text-2xl shadow-sm bg-white " + className} aria-label={"Klawisz " + label}>
+          {label}
+        </button>
+      );
+    }
+    function Mascot({ streak }) {
+      const mood = streak >= 5 ? "😸" : streak >= 1 ? "🙂" : "🫶";
+      return <div className="text-5xl select-none" title="Przyjaciel liczenia">{mood}</div>;
+    }
+    function Hint({ task, N }) {
+      const max = Math.min(30, N);
+      const numbers = Array.from({ length: max + 1 }, (_, i) => i);
+      const { a, b, op } = task;
+      const result = op === "+" ? a + b : a - b;
+      return (
+        <div className="mt-3 p-3 rounded-2xl bg-slate-50">
+          <div className="text-sm opacity-70 mb-2">Oś liczbowa</div>
+          <div className="flex gap-1 items-end overflow-x-auto">
+            {numbers.map((n) => (
+              <div key={n} className={"relative flex flex-col items-center " + (n === a ? "text-blue-700" : n === result ? "text-green-700" : "")}>
+                <div className="h-6 w-0.5 bg-slate-300" />
+                <div className="text-xs mt-1">{n}</div>
+              </div>
+            ))}
+          </div>
+          <div className="mt-2 text-sm">Skacz od <span className="font-semibold">{a}</span> {op === "+" ? "do przodu" : "do tyłu"} o <span className="font-semibold">{b}</span>.</div>
+          <div className="mt-1 text-xl">➡️ Cel: {result}</div>
+          <div className="mt-3 text-sm opacity-70">Liczmany</div>
+          <div className="flex flex-wrap gap-1">
+            {Array.from({ length: b }).map((_, i) => (<div key={i} className="w-6 h-6 rounded-full bg-emerald-200" />))}
+          </div>
+        </div>
+      );
+    }
+
+    function App() {
+      const [N, setN] = React.useState(30);
+      const [input, setInput] = React.useState("");
+      const [task, setTask] = React.useState(() => makeTaskForLevel(30, 1));
+      const [level, setLevel] = React.useState(1);
+      const [skill, setSkill] = React.useState(400);
+      const [coins, setCoins] = React.useState(0);
+      const [streak, setStreak] = React.useState(0);
+      const [avgTime, setAvgTime] = React.useState(0);
+      const [history, setHistory] = React.useState([]);
+      const [badges, setBadges] = React.useState([]);
+      const [showHint, setShowHint] = React.useState(false);
+      const [mode, setMode] = React.useState("free");
+      const [sprintEndsAt, setSprintEndsAt] = React.useState(null);
+      const timerRef = React.useRef(null);
+      const startRef = React.useRef(Date.now());
+      const mistakeQueue = React.useRef([]);
+
+      React.useEffect(() => {
+        const p = loadProgress();
+        if (p) {
+          setCoins(p.coins ?? 0);
+          setBadges(p.badges ?? []);
+          setLevel(p.level ?? 1);
+          setSkill(p.skill ?? 400);
+        }
+      }, []);
+
+      React.useEffect(() => { saveProgress({ coins, badges, level, skill }); }, [coins, badges, level, skill]);
+      React.useEffect(() => { setLevel(clamp(Math.floor(skill / 100) + 1, 1, 10)); }, [skill]);
+
+      const nextTask = () => {
+        let t;
+        if (mistakeQueue.current.length && Math.random() < 0.6) {
+          const prev = mistakeQueue.current.shift();
+          t = makeTaskForLevel(N, clamp(level - 1, 1, 10), prev.op);
+        } else {
+          t = makeTaskForLevel(N, level);
+        }
+        setTask(t);
+        setInput("");
+        startRef.current = Date.now();
+      };
+
+      React.useEffect(() => {
+        setLevel((l) => clamp(l - 1, 1, 10));
+        setTask(makeTaskForLevel(N, level));
+        setInput("");
+      }, [N]);
+
+      React.useEffect(() => {
+        if (mode === "sprint") {
+          setSprintEndsAt(Date.now() + 3 * 60 * 1000);
+          timerRef.current = setInterval(() => { setAvgTime((x) => x); }, 250);
+        }
+        return () => timerRef.current && clearInterval(timerRef.current);
+      }, [mode]);
+
+      const remainingMs = React.useMemo(
+        () => (mode === "sprint" && sprintEndsAt ? Math.max(0, sprintEndsAt - Date.now()) : null),
+        [mode, sprintEndsAt]
+      );
+
+      React.useEffect(() => {
+        if (remainingMs === 0 && mode === "sprint") {
+          const correct = history.filter((h) => h.correct).length;
+          setCoins((c) => c + Math.floor(correct * 2));
+          setMode("free");
+        }
+      }, [remainingMs, mode]);
+
+      React.useEffect(() => {
+        const newBadges = new Set(badges);
+        const correctInRow = streak;
+        const avg = avgTime;
+        if (avg && avg < 4000) newBadges.add("speedster");
+        if (correctInRow >= 10) newBadges.add("streak10");
+        if (coins >= 100) newBadges.add("hundredCoins");
+        const last = history.slice(-5);
+        if (last.length === 5 && last.every((h) => h.correct && h.task.carryCase)) newBadges.add("carryMaster");
+        if (newBadges.size !== badges.length) setBadges(Array.from(newBadges));
+      }, [streak, avgTime, coins, history]);
+
+      function submit() {
+        if (input === "") return;
+        const ms = Date.now() - startRef.current;
+        const ans = parseInt(input, 10);
+        const correct = ans === task.answer;
+
+        const newHist = [...history, { correct, ms, task }].slice(-50);
+        setHistory(newHist);
+        const window10 = newHist.slice(-10);
+        const avgMs = Math.round(window10.reduce((s, h) => s + h.ms, 0) / window10.length);
+        setAvgTime(avgMs);
+
+        const speedFactor = ms < 5000 ? 1.0 : ms < 8000 ? 0.6 : 0.3;
+        if (correct) {
+          setCoins((c) => c + 3 + (task.carryCase ? 2 : 0));
+          setStreak((s) => s + 1);
+          setSkill((s) => clamp(s + Math.round(20 * speedFactor + (task.carryCase ? 10 : 0)), 0, 1000));
+        } else {
+          setStreak(0);
+          setSkill((s) => clamp(s - 25, 0, 1000));
+          mistakeQueue.current.push({ op: task.op });
+        }
+
+        const recent = newHist.slice(-10);
+        const acc = recent.filter((h) => h.correct).length / recent.length;
+        if (recent.length >= 6 && (acc < 0.7 || avgMs > 8000)) {
+          setLevel((l) => clamp(l - 1, 1, 10));
+        } else if (recent.length >= 6 && acc > 0.9 && avgMs < 5000) {
+          setLevel((l) => clamp(l + 1, 1, 10));
+        }
+
+        nextTask();
+      }
+
+      function clearInput() { setInput(""); }
+      function backspace() { setInput((s) => s.slice(0, -1)); }
+      function restartGame() {
+        resetProgress();
+        // pełny reset stanu
+        setN(30);
+        setInput("");
+        setTask(makeTaskForLevel(30, 1));
+        setLevel(1);
+        setSkill(400);
+        setCoins(0);
+        setStreak(0);
+        setAvgTime(0);
+        setHistory([]);
+        setBadges([]);
+        setShowHint(false);
+        setMode("free");
+        setSprintEndsAt(null);
+      }
+
+      const correctCount = history.filter((h) => h.correct).length;
+      const totalCount = history.length;
+      const accuracy = totalCount ? Math.round((correctCount / totalCount) * 100) : 100;
+
+      return (
+        <div className="w-full min-h-screen p-4 md:p-8 grid place-items-center">
+          <div className="w-full max-w-3xl">
+            <header className="flex items-center justify-between gap-3 mb-4">
+              <div>
+                <h1 className="text-2xl md:text-3xl font-bold">Dodawanie i odejmowanie do N</h1>
+                <p className="text-slate-600">Ustaw zakres i ćwicz w swoim tempie. Poziom: <span className="font-semibold">{level}</span></p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button onClick={restartGame} className="px-3 py-2 rounded-xl bg-rose-100 text-rose-700 border border-rose-200">Nowa gra</button>
+                <div className="w-px h-6 bg-slate-300" />
+                <div className="text-5xl select-none" title="Przyjaciel liczenia">{streak >= 5 ? "😸" : streak >= 1 ? "🙂" : "🫶"}</div>
+              </div>
+            </header>
+
+            <section className="rounded-3xl bg-white shadow p-4 md:p-6">
+              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                <div className="flex-1">
+                  <label className="block text-sm text-slate-600">Maksymalna liczba (N): {N}</label>
+                  <input type="range" min="0" max="100" value={N} onChange={(e) => setN(parseInt(e.target.value, 10))} className="w-full" />
+                </div>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => setMode(mode === "free" ? "sprint" : "free")} className="px-4 py-2 rounded-xl bg-emerald-600 text-white">
+                    {mode === "free" ? "Start 3-min sprint" : "Zakończ sprint"}
+                  </button>
+                  {mode === "sprint" && (
+                    <span className="font-mono tabular-nums">{Math.ceil(((mode === "sprint" && sprintEndsAt ? Math.max(0, sprintEndsAt - Date.now()) : 0))/1000)}s</span>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-6 grid grid-cols-1 md:grid-cols-[1fr_auto] gap-6 items-start">
+                <div>
+                  <div className="text-3xl md:text-5xl font-bold text-center">
+                    {task.a} {task.op} {task.b} = <span className="text-emerald-700">{input || "?"}</span>
+                  </div>
+                  <div className="mt-4 flex justify-center gap-2">
+                    <button onClick={() => setShowHint((v) => !v)} className="px-3 py-2 rounded-xl bg-slate-100">
+                      {showHint ? "Ukryj podpowiedź" : "Pokaż podpowiedź"}
+                    </button>
+                    <button onClick={clearInput} className="px-3 py-2 rounded-xl bg-slate-100">Wyczyść</button>
+                    <button onClick={backspace} className="px-3 py-2 rounded-xl bg-slate-100">⌫</button>
+                  </div>
+                  {showHint && <Hint task={task} N={N} />}
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  {[1,2,3,4,5,6,7,8,9,0].map((n, i) => (
+                    <Key key={i} label={n} onPress={() => setInput((s) => (s + String(n)).slice(0, 3))} />
+                  ))}
+                  <Key label={"OK"} onPress={submit} className="col-span-3 bg-emerald-100" />
+                </div>
+              </div>
+            </section>
+
+            <section className="mt-4 grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="rounded-2xl bg-white p-4 shadow">
+                <div className="text-sm text-slate-500">Monety</div>
+                <div className="text-2xl font-bold">{coins}</div>
+              </div>
+              <div className="rounded-2xl bg-white p-4 shadow">
+                <div className="text-sm text-slate-500">Seria</div>
+                <div className="text-2xl font-bold">{streak}</div>
+              </div>
+              <div className="rounded-2xl bg-white p-4 shadow">
+                <div className="text-sm text-slate-500">Celność</div>
+                <div className="text-2xl font-bold">{accuracy}%</div>
+              </div>
+              <div className="rounded-2xl bg-white p-4 shadow">
+                <div className="text-sm text-slate-500">Śr. czas (10)</div>
+                <div className="text-2xl font-bold">{avgTime ? (avgTime/1000).toFixed(1) + 's' : '—'}</div>
+              </div>
+            </section>
+
+            {badges.length > 0 && (
+              <section className="mt-4 rounded-2xl bg-white p-4 shadow">
+                <div className="text-sm text-slate-500 mb-2">Odznaki</div>
+                <div className="flex flex-wrap gap-2">
+                  {badges.map((id) => {
+                    const b = BADGES.find((x) => x.id === id);
+                    return (
+                      <div key={id} className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-100">
+                        <span>{b?.icon}</span>
+                        <span className="text-sm font-semibold">{b?.name}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            <section className="mt-6 p-4 text-sm text-slate-600">
+              <h2 className="font-semibold mb-2">Jak działa stopniowanie trudności?</h2>
+              <ol className="list-decimal ml-5 space-y-1">
+                <li>Zaczynamy od prostych zadań do 10 bez przeniesień/pożyczeń.</li>
+                <li>Gdy rośnie celność i spada czas reakcji, wprowadzamy przeniesienia i większe liczby.</li>
+                <li>Jeśli pojawiają się błędy lub długi czas — cofamy poziom i serwujemy podobne zadania (spaced repetition).</li>
+                <li>Poziom 7–10 częściej wykorzystuje „trudne” przypadki i liczby blisko N.</li>
+              </ol>
+            </section>
+
+            <footer className="mt-6 text-center text-xs text-slate-500 pb-safe">
+              Wskazówka: Użyj trybu sprint, by trenować tempo. Zbieraj monety i odznaki!
+            </footer>
+          </div>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
